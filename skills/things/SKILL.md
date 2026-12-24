@@ -294,24 +294,42 @@ Still true of the app itself:
 - If a write still pops a dialog, ask the user to press OK and tell them what caused
   it; a dialog left open blocks the next URL-scheme writes.
 
-## Headings and order inside a project
+## Headings and order inside a project (moving items up/down)
 
-Users often split a project into headings (sections) and care about the **order** of
-items — e.g. a goal line with `↳` sub-lines right under it. Writes don't respect that
-by default:
+Users split projects into headings and care about **order** — e.g. a goal line with
+its `↳` sub-lines right under it. **There is no way to put an item at a position**
+("before X", "after Y", "move up"):
 
-- `add --list P` without `--heading` puts the item **above all headings**, at the top
-  of the project — not next to related items.
-- `add --heading H` / `update <uuid> --heading H` put it at the **end** of heading H.
-  An item already under H does not move.
-- There is no "insert after X". To get a block in order (goal, then its `↳` lines),
-  move each item **out and back in, one by one, in the wanted order**:
-  `update <uuid> --heading OTHER` then `update <uuid> --heading H` — each lands at the
-  end of H, so the block ends up contiguous in that order. Wait ~1 s between writes.
-- Read the real visual order with AppleScript (`get name of to dos of project id …`);
-  `things tasks` / `projects --items` order is not the on-screen order.
-- After building a structure, **look at it as the user sees it** (that AppleScript
-  order, per heading) before reporting done.
+- URL scheme: no position parameter at all.
+- AppleScript: `move to do id A to before to do id B` → error -1700
+  ("Can't make before to do … into type list"). `move` takes only a list.
+- New items: `add --list P` with no `--heading` lands **above all headings** (top of
+  the project), not next to related items. That is how a structure "breaks".
+
+The only lever: **`--heading H` always puts the item at the END of heading H**
+(`add --heading H`, or `update <uuid> --heading H`; an item already under H doesn't
+move — send it to another heading first).
+
+### Recipe: put item X right under item Y
+
+1. Read the real on-screen order (CLI read order is NOT the screen order):
+   `osascript -e 'tell application "Things3" to get name of to dos of project id "<P>"'`
+   (names come back comma-separated — titles with commas split; match by prefix).
+2. If Y is the **last** item of its heading: `update X --heading OTHER`, then
+   `update X --heading H` → X lands right after Y. Done.
+3. If Y is in the **middle** of heading H, everything after Y must be re-appended too,
+   in order: Y's block (X, …) then every item that was below it. Each item: send to
+   another heading, then back to H, ~1 s between writes.
+   This reorders the user's own items — **do it only for lines you own or with the
+   user's ok; otherwise ask them to drag** (one drag, and say exactly where).
+4. Re-read the on-screen order (step 1) and compare with what you meant **before**
+   saying it's done. The user notices a wrong order immediately.
+
+### Avoiding it
+
+- Always pass `--heading` when adding into a project that has headings.
+- Add a block (parent, then its `↳` children) **in final order, one by one, to the
+  end of the target heading** — then it is contiguous with no reshuffling.
 
 ## Tips for the agent
 
