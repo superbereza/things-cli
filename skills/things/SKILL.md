@@ -310,6 +310,29 @@ The only lever: **`--heading H` always puts the item at the END of heading H**
 (`add --heading H`, or `update <uuid> --heading H`; an item already under H doesn't
 move — send it to another heading first).
 
+### Reading a project with headings: don't mistake a heading for an empty to-do
+
+Headings are easy to misread, and it has happened: an agent proposed to "cancel an
+empty to-do" that was really a heading holding the user's whole 9-item roadmap.
+
+- `things projects --items` **does not show headings**. `tasks` is a flat list of
+  titles, and you can't tell which heading an item sits under.
+- In raw SQLite (`TMTask`), a heading is a row with **`type = 2`** (0 = to-do,
+  1 = project). Its notes are empty and it has no checklist, so it *looks* like an
+  empty to-do. A to-do under a heading has **`project = NULL` and `heading = <heading
+  uuid>`**. That means `WHERE project = '<P>'` returns the heading and loose to-dos
+  but **silently drops everything under headings**.
+- Correct query, with heading rows marked and children included:
+  ```sql
+  SELECT t.type, t.status, t.title, h.title AS heading
+  FROM TMTask t LEFT JOIN TMTask h ON t.heading = h.uuid
+  WHERE (t.project = '<P>' OR h.project = '<P>') AND t.trashed = 0
+  ORDER BY t."index";
+  ```
+- Before calling anything "empty", a "duplicate" or "leftover", check its `type`
+  and look for rows with `heading = <its uuid>`. Never cancel or rename a heading on
+  that basis, and remember the user sees it as a section title, not a task.
+
 ### Recipe: put item X right under item Y
 
 1. Read the real on-screen order (CLI read order is NOT the screen order):
