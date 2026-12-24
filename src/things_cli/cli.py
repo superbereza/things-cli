@@ -13,7 +13,7 @@ import time
 import urllib.parse
 from typing import Any, Dict, Iterable, List, Optional
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 # ---------------------------------------------------------------------------
 # things.py — optional dependency for reads & for fetching the auth token.
@@ -420,8 +420,53 @@ def cmd_add_project(args):
     if args.todos:
         params["to-dos"] = "\n".join(args.todos)
     _split_list_param(params, "area")
+    before = set()
+    if args.wait and HAS_THINGS_LIB:
+        before = {p["uuid"] for p in (things.projects() or [])}
     execute_url(construct_url("add-project", params))
-    print_json({"status": "ok", "title": args.title}, args.pretty)
+    out = {"status": "ok", "title": args.title}
+    if args.wait:
+        uuid = None
+        if HAS_THINGS_LIB:
+            end = time.monotonic() + 3.0
+            while time.monotonic() < end and not uuid:
+                uuid = next((p["uuid"] for p in (things.projects() or [])
+                             if p["uuid"] not in before
+                             and (p.get("title") or "").strip() == args.title.strip()), None)
+                if not uuid:
+                    time.sleep(0.2)
+        if uuid:
+            out["uuid"] = uuid
+        else:
+            out["status"] = "pending"
+            out["message"] = "URL fired but new project didn't appear within timeout"
+    print_json(out, args.pretty)
+
+
+def _kind_of(uuid: str) -> Optional[str]:
+    """'to-do' | 'project' | None (not found). Read from SQLite BEFORE firing a URL:
+    the URL scheme has separate update / update-project commands, and a wrong or
+    unknown id makes Things show a modal error dialog on the user's screen
+    ("Cannot update to-do with ID … because it does not exist")."""
+    try:
+        item = things.get(uuid)
+    except Exception:
+        item = None
+    if not item:
+        return None
+    t = item.get("type")
+    return t if t in ("to-do", "project") else t
+
+
+def _update_command(uuid: str) -> str:
+    kind = _kind_of(uuid)
+    if kind is None:
+        die(f"no to-do or project with id {uuid} (nothing sent to Things)", code="NOT_FOUND")
+    if kind == "project":
+        return "update-project"
+    if kind != "to-do":
+        die(f"id {uuid} is a {kind}, not a to-do or project", code="UNSUPPORTED_TYPE")
+    return "update"
 
 
 def _validate_uuids(uuids: List[str]) -> None:
@@ -439,9 +484,10 @@ def _validate_uuids(uuids: List[str]) -> None:
 def cmd_complete(args):
     _require_lib()  # for auth token
     _validate_uuids(args.uuid)
+    cmds = {u: _update_command(u) for u in args.uuid}
     results = []
     for uuid in args.uuid:
-        execute_url(construct_url("update", {"id": uuid, "completed": True}))
+        execute_url(construct_url(cmds[uuid], {"id": uuid, "completed": True}))
         results.append({"status": "ok", "uuid": uuid, "completed": True})
     # Single-uuid → single object; multi-uuid → array (more agent-friendly).
     print_json(results[0] if len(results) == 1 else results, args.pretty)
@@ -450,9 +496,10 @@ def cmd_complete(args):
 def cmd_cancel(args):
     _require_lib()
     _validate_uuids(args.uuid)
+    cmds = {u: _update_command(u) for u in args.uuid}
     results = []
     for uuid in args.uuid:
-        execute_url(construct_url("update", {"id": uuid, "canceled": True}))
+        execute_url(construct_url(cmds[uuid], {"id": uuid, "canceled": True}))
         results.append({"status": "ok", "uuid": uuid, "canceled": True})
     print_json(results[0] if len(results) == 1 else results, args.pretty)
 
@@ -460,7 +507,16 @@ def cmd_cancel(args):
 def cmd_update(args):
     _require_lib()
     _validate_uuids([args.uuid])
+    command = _update_command(args.uuid)
+    is_project = command == "update-project"
+    if is_project and (args.checklist or args.append_checklist or args.prepend_checklist):
+        die("projects have no checklist (checklist flags work on to-dos only)",
+            code="UNSUPPORTED_FOR_PROJECT")
     params: Dict[str, Any] = {"id": args.uuid}
+    if args.append_notes:
+        params["append-notes"] = args.append_notes
+    if args.prepend_notes:
+        params["prepend-notes"] = args.prepend_notes
     if args.title:
         params["title"] = args.title
     if args.notes:
@@ -487,14 +543,20 @@ def cmd_update(args):
                 die(f'no project/area named "{args.list}"',
                     code="DESTINATION_NOT_FOUND")
             params["list-id"] = match["uuid"]
+    if is_project and "list-id" in params:
+        # update-project moves between areas only, via area-id
+        params["area-id"] = params.pop("list-id")
     if args.checklist:
         params["checklist-items"] = "\n".join(args.checklist)
     if args.append_checklist:
         params["append-checklist-items"] = "\n".join(args.append_checklist)
     if args.prepend_checklist:
         params["prepend-checklist-items"] = "\n".join(args.prepend_checklist)
-    execute_url(construct_url("update", params))
-    print_json({"status": "ok", "uuid": args.uuid}, args.pretty)
+    execute_url(construct_url(command, params))
+    out = {"status": "ok", "uuid": args.uuid}
+    if is_project:
+        out["type"] = "project"
+    print_json(out, args.pretty)
 
 
 def cmd_tag_add(args):
@@ -740,18 +802,22 @@ Examples:
                     help="Destination area (name OR UUID — auto-detected)")
     sp.add_argument("--todos", action="append",
                     help="Initial todo (repeat the flag for multiple)")
+    sp.add_argument("--wait", action="store_true",
+                    help="Poll SQLite after write to return the new project's UUID")
     sp.set_defaults(func=cmd_add_project)
 
-    sp = sub("complete", help="Mark todo(s) as completed")
+    sp = sub("complete", help="Mark to-do(s) or project(s) as completed")
     sp.add_argument("uuid", nargs="+", help="Todo UUID(s)")
     sp.set_defaults(func=cmd_complete)
 
-    sp = sub("cancel", help="Mark todo(s) as canceled (✗, not done)")
+    sp = sub("cancel", help="Mark to-do(s) or project(s) as canceled (✗, not done)")
     sp.add_argument("uuid", nargs="+", help="Todo UUID(s)")
     sp.set_defaults(func=cmd_cancel)
 
-    sp = sub("update", help="Update an existing todo")
-    sp.add_argument("uuid", help="Todo UUID")
+    sp = sub("update", help="Update an existing to-do or project (type auto-detected)")
+    sp.add_argument("uuid", help="To-do or project UUID")
+    sp.add_argument("--append-notes", help="Append text to the existing notes (keeps them)")
+    sp.add_argument("--prepend-notes", help="Prepend text to the existing notes (keeps them)")
     sp.add_argument("--title", help="New title")
     sp.add_argument("--notes", "-n", help="New notes")
     sp.add_argument("--when", "-w", help="New 'when'")

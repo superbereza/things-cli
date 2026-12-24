@@ -41,6 +41,9 @@ echo '[
 # Update / move / cancel / complete
 things update UUID --list "Other Project"       # move
 things update UUID --append-checklist "Item"    # add a checklist line (keeps existing + their ✓)
+things update UUID --append-notes "Line"        # add to notes, keep what the user wrote
+things update PROJECT_UUID --title "…" --notes "…"   # projects too: type auto-detected
+things add-project "Name" --area "Home" --wait  # --wait returns the new project's uuid
 things complete UUID1 UUID2 UUID3               # variadic
 things cancel UUID                              # mark ✗ (not done)
 things tag-add UUID urgent important            # ADD without replacing
@@ -264,6 +267,30 @@ uuid=$(echo "$result" | jq -r .uuid)
 ```
 
 If `--wait` times out the response is `{"status":"pending","title":"...","message":"..."}` rather than `ok` — the URL fired but Things didn't materialize the row in time. Usually Things is just slow or paused — **or two Things instances are running** (see the single-instance rule below).
+
+## Projects vs to-dos (and the error dialog)
+
+The URL scheme has two different commands: `update` (to-dos) and `update-project`
+(projects). Sending a project's id to `update` (or any unknown id) makes Things show a
+**modal dialog on the user's screen** — "Cannot update to-do with ID … because it does
+not exist" — while the CLI used to print `ok`. Since 1.5.0 the CLI reads the id from
+SQLite first:
+
+- `update`, `complete`, `cancel` pick `update` or `update-project` by the item's type;
+- an unknown id → `NOT_FOUND` error, **nothing is sent** (no dialog);
+- checklist flags on a project → `UNSUPPORTED_FOR_PROJECT` (projects have no checklist);
+- `update <project> --list X` moves the project to **area** X (a project cannot go
+  inside another project).
+
+Still true of the app itself:
+
+- **Prefer `--append-notes` over `--notes`** when the item already has the user's
+  notes: `--notes` replaces them.
+- **Repeating to-dos** (the template of a repeat) can't be completed or canceled
+  through the URL scheme — the user does it in the app.
+- **No delete**: `cancel` (✗) is the closest. Say so when the user asks to "delete".
+- If a write still pops a dialog, ask the user to press OK and tell them what caused
+  it; a dialog left open blocks the next URL-scheme writes.
 
 ## Tips for the agent
 
