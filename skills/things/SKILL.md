@@ -65,7 +65,7 @@ Todos (`inbox`/`today`/`upcoming`/`anytime`/`someday`/`search`):
 
 ```json
 {
-  "uuid": "3aEmFg6pBm1Vihy5DofYdR",      // 22-char base62, stable
+  "uuid": "3aEmFg6pBm1Vihy5DofYdR",      // base62, stable; usually 22 chars, some are 21
   "title": "Buy milk",                    // may be empty string
   "type": "to-do",                        // "to-do" | "project"
   "status": "incomplete",                 // "incomplete" | "completed" | "canceled"
@@ -134,7 +134,7 @@ Exit code 1 on error.
 | `--limit N` | reads | Truncate to N items |
 | `--wait` | `add` | Poll SQLite after URL fires; return real `uuid` once the todo appears (timeout ~3s) |
 | `--stdin` | `add` | Read items from stdin as JSON array or NDJSON |
-| `--list`/`--area` | `add`/`add-project`/`update` | Accepts **either** the project/area name OR its 22-char UUID — auto-detected (UUID skips the by-name lookup) |
+| `--list`/`--area` | `add`/`add-project`/`update` | Accepts **either** the project/area name OR its UUID (21–22 chars) — auto-detected (UUID skips the by-name lookup) |
 
 ## Date semantics
 

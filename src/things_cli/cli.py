@@ -13,7 +13,7 @@ import time
 import urllib.parse
 from typing import Any, Dict, Iterable, List, Optional
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"
 
 # ---------------------------------------------------------------------------
 # things.py — optional dependency for reads & for fetching the auth token.
@@ -25,8 +25,9 @@ except ImportError:
     HAS_THINGS_LIB = False
 
 
-# Things 3 stores UUIDs as 22-char base62 strings (e.g. "3aEmFg6pBm1Vihy5DofYdR").
-UUID_RE = re.compile(r"^[A-Za-z0-9]{22}$")
+# Things 3 stores UUIDs as base62 strings, usually 22 chars (e.g. "3aEmFg6pBm1Vihy5DofYdR")
+# but some are 21 (a leading zero digit dropped), e.g. "h1r4crLA8fBNFMR9aZrti".
+UUID_RE = re.compile(r"^[A-Za-z0-9]{21,22}$")
 
 
 def is_uuid(s: Optional[str]) -> bool:
@@ -475,7 +476,7 @@ def _validate_uuids(uuids: List[str]) -> None:
         if not is_uuid(u):
             preview = u if len(u) < 80 else u[:77] + "..."
             die(f'invalid Things UUID: "{preview}" — '
-                f'expected a 22-char alphanumeric string. '
+                f'expected a 21–22-char alphanumeric string. '
                 f'If passing multiple UUIDs from a shell variable, do not quote: '
                 f'`things complete $uuids`, not `things complete "$uuids"`.',
                 code="INVALID_UUID")
