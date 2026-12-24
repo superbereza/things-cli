@@ -13,7 +13,7 @@ import time
 import urllib.parse
 from typing import Any, Dict, Iterable, List, Optional
 
-__version__ = "1.5.1"
+__version__ = "1.6.0"
 
 # ---------------------------------------------------------------------------
 # things.py — optional dependency for reads & for fetching the auth token.
@@ -339,7 +339,7 @@ def _todo_params(item: dict) -> Dict[str, Any]:
     params: Dict[str, Any] = {"title": item.get("title")}
     for src, dst in (("notes", "notes"), ("when", "when"),
                      ("deadline", "deadline"), ("tags", "tags"),
-                     ("list", "list")):
+                     ("list", "list"), ("heading", "heading")):
         if item.get(src):
             params[dst] = item[src]
     if item.get("checklist"):
@@ -408,6 +408,7 @@ def cmd_add(args):
         "tags": args.tags,
         "list": args.list,
         "checklist": args.checklist,
+        "heading": args.heading,
     }
     print_json(_add_one(item, args.wait), args.pretty)
 
@@ -518,6 +519,10 @@ def cmd_update(args):
         params["append-notes"] = args.append_notes
     if args.prepend_notes:
         params["prepend-notes"] = args.prepend_notes
+    if args.heading:
+        if is_project:
+            die("projects can't go under a heading", code="UNSUPPORTED_FOR_PROJECT")
+        params["heading"] = args.heading
     if args.title:
         params["title"] = args.title
     if args.notes:
@@ -785,6 +790,7 @@ Examples:
     sp.add_argument("--tags", "-t", help="Comma-separated tags")
     sp.add_argument("--list", "-l",
                     help="Destination project/area (name OR UUID — auto-detected)")
+    sp.add_argument("--heading", help="Heading inside the project (exact title); lands at its end")
     sp.add_argument("--checklist", "-c", action="append",
                     help="Checklist item (repeat the flag for multiple)")
     sp.add_argument("--stdin", action="store_true",
@@ -818,6 +824,8 @@ Examples:
     sp = sub("update", help="Update an existing to-do or project (type auto-detected)")
     sp.add_argument("uuid", help="To-do or project UUID")
     sp.add_argument("--append-notes", help="Append text to the existing notes (keeps them)")
+    sp.add_argument("--heading", help="Move under this heading of its project (exact title); "
+                                      "lands at the END of the heading")
     sp.add_argument("--prepend-notes", help="Prepend text to the existing notes (keeps them)")
     sp.add_argument("--title", help="New title")
     sp.add_argument("--notes", "-n", help="New notes")

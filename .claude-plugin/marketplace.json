@@ -8,7 +8,7 @@
     {
       "name": "things",
       "description": "Read/write Things 3 tasks — CLI + agent skill",
-      "version": "1.5.1",
+      "version": "1.6.0",
       "source": "./"
     }
   ]

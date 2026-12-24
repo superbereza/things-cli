@@ -44,6 +44,8 @@ things update UUID --append-checklist "Item"    # add a checklist line (keeps ex
 things update UUID --append-notes "Line"        # add to notes, keep what the user wrote
 things update PROJECT_UUID --title "…" --notes "…"   # projects too: type auto-detected
 things add-project "Name" --area "Home" --wait  # --wait returns the new project's uuid
+things add "T" --list "P" --heading "Backlog"   # under a heading (lands at its end)
+things update UUID --heading "Backlog"          # move under a heading (to its end)
 things complete UUID1 UUID2 UUID3               # variadic
 things cancel UUID                              # mark ✗ (not done)
 things tag-add UUID urgent important            # ADD without replacing
@@ -291,6 +293,25 @@ Still true of the app itself:
 - **No delete**: `cancel` (✗) is the closest. Say so when the user asks to "delete".
 - If a write still pops a dialog, ask the user to press OK and tell them what caused
   it; a dialog left open blocks the next URL-scheme writes.
+
+## Headings and order inside a project
+
+Users often split a project into headings (sections) and care about the **order** of
+items — e.g. a goal line with `↳` sub-lines right under it. Writes don't respect that
+by default:
+
+- `add --list P` without `--heading` puts the item **above all headings**, at the top
+  of the project — not next to related items.
+- `add --heading H` / `update <uuid> --heading H` put it at the **end** of heading H.
+  An item already under H does not move.
+- There is no "insert after X". To get a block in order (goal, then its `↳` lines),
+  move each item **out and back in, one by one, in the wanted order**:
+  `update <uuid> --heading OTHER` then `update <uuid> --heading H` — each lands at the
+  end of H, so the block ends up contiguous in that order. Wait ~1 s between writes.
+- Read the real visual order with AppleScript (`get name of to dos of project id …`);
+  `things tasks` / `projects --items` order is not the on-screen order.
+- After building a structure, **look at it as the user sees it** (that AppleScript
+  order, per heading) before reporting done.
 
 ## Tips for the agent
 
