@@ -46,6 +46,9 @@ things update PROJECT_UUID --title "…" --notes "…"   # projects too: type au
 things add-project "Name" --area "Home" --wait  # --wait returns the new project's uuid
 things add "T" --list "P" --heading "Backlog"   # under a heading (lands at its end)
 things update UUID --heading "Backlog"          # move under a heading (to its end)
+things reorder --project P --heading "H" U3 U1 U2 --dry-run   # put items of H in this order
+echo '{"H1":["U1","U2"],"H2":["U3"]}' | things reorder --project P --stdin   # several headings
+things reorder --area "Health" P2 P1 P3          # order the projects of an area
 things complete UUID1 UUID2 UUID3               # variadic
 things cancel UUID                              # mark ✗ (not done)
 things tag-add UUID urgent important            # ADD without replacing
@@ -333,20 +336,32 @@ empty to-do" that was really a heading holding the user's whole 9-item roadmap.
   and look for rows with `heading = <its uuid>`. Never cancel or rename a heading on
   that basis, and remember the user sees it as a section title, not a task.
 
-### Recipe: put item X right under item Y
+### `things reorder` — put items in the order you want (use this, not a hand recipe)
 
-1. Read the real on-screen order (CLI read order is NOT the screen order):
-   `osascript -e 'tell application "Things3" to get name of to dos of project id "<P>"'`
-   (names come back comma-separated — titles with commas split; match by prefix).
-2. If Y is the **last** item of its heading: `update X --heading OTHER`, then
-   `update X --heading H` → X lands right after Y. Done.
-3. If Y is in the **middle** of heading H, everything after Y must be re-appended too,
-   in order: Y's block (X, …) then every item that was below it. Each item: send to
-   another heading, then back to H, ~1 s between writes.
-   This reorders the user's own items — **do it only for lines you own or with the
-   user's ok; otherwise ask them to drag** (one drag, and say exactly where).
-4. Re-read the on-screen order (step 1) and compare with what you meant **before**
-   saying it's done. The user notices a wrong order immediately.
+```bash
+# to-dos under headings: plan = {heading title: [uuid, ...]} in screen order
+echo '{"Heading A": ["U1","U2","U3"], "Heading B": ["U4"]}' \
+  | things reorder --project <P> --stdin --dry-run    # look at the moves first
+echo '…same…' | things reorder --project <P> --stdin  # then do it
+things reorder --project <P> --heading "Heading A" U1 U2 U3   # one heading, no JSON
+
+# projects of an area, top to bottom
+things reorder --area "Backlog Health" P1 P2 P3 [--via-area "Someday"] [--dry-run]
+```
+
+- **List every open item of each heading you name** (an item may come from another
+  heading: that's a move). An unlisted item would end up above the reordered block, so
+  the command refuses with `UNLISTED_ITEMS` and names them. Same for an area.
+- It moves only what's out of place: items already at the top (to-dos) or bottom
+  (projects) in the right order stay put.
+- How it works (the Things facts behind it): `--heading H` puts a to-do at the end of H
+  and is a no-op if it's already under H, so such an item is bounced to the project top
+  first. A project moved into an area lands at the **top**, and moving it into its own
+  area is a no-op, so projects are bounced through `--via-area` (default: the first
+  other area; it sits there under a second) in **reverse** order.
+- After writing it re-reads the order from SQLite (`"index"`) and returns `ok`, or
+  `mismatch` with the real order and exit 1. Still tell the user what you changed.
+- It reorders the user's own lines: do it with their ok (show the target order first).
 
 ### Avoiding it
 

@@ -34,6 +34,7 @@ things update <uuid> --list "Other Project"     # move
 things complete <uuid1> <uuid2>                 # variadic
 things cancel <uuid>
 things tag-add <uuid> urgent                    # add without replacing
+things reorder --project P --heading "H" U3 U1 U2   # order items (no positional move in Things)
 things doctor                                   # diagnose
 ```
 

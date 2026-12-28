@@ -13,7 +13,7 @@ import time
 import urllib.parse
 from typing import Any, Dict, Iterable, List, Optional
 
-__version__ = "1.6.2"
+__version__ = "1.7.0"
 
 # ---------------------------------------------------------------------------
 # things.py — optional dependency for reads & for fetching the auth token.
@@ -593,6 +593,251 @@ def cmd_tag_remove(args):
                args.pretty)
 
 
+
+# ============================================================================
+# reorder — put items in a given order (Things has no positional move)
+# ============================================================================
+# Facts it relies on (verified on Things 3.x, 29.12.2026):
+#   * update --heading H   puts a to-do at the END of H;
+#     a no-op if the to-do is already under H -> bounce out first.
+#   * update --list P (no heading) puts a to-do above all headings of P.
+#   * update-project area-id=A puts a project at the TOP of area A;
+#     a no-op if it is already in A -> bounce via another area first.
+#   * The on-screen order is the "index" column in SQLite.
+
+def _db_path() -> str:
+    try:
+        from things.database import Database
+        return Database().filepath
+    except Exception:
+        import glob, os
+        hits = glob.glob(os.path.expanduser(
+            "~/Library/Group Containers/JLMPQHK86H.com.culturedcode.ThingsMac/"
+            "ThingsData-*/Things Database.thingsdatabase/main.sqlite"))
+        if not hits:
+            die("Things database not found", code="NO_DB")
+        return hits[0]
+
+
+def _sql(query: str, args: tuple = ()) -> list:
+    import sqlite3
+    con = sqlite3.connect(f"file:{_db_path()}?mode=ro", uri=True)
+    try:
+        return con.execute(query, args).fetchall()
+    finally:
+        con.close()
+
+
+def _resolve_project(value: str) -> str:
+    rows = _sql("SELECT uuid FROM TMTask WHERE type=1 AND trashed=0 AND status=0 "
+                "AND (uuid=? OR trim(title)=?)", (value, value.strip()))
+    if len(rows) != 1:
+        die(f'project "{value}": {"not found" if not rows else "ambiguous"}',
+            code="PROJECT_NOT_FOUND")
+    return rows[0][0]
+
+
+def _resolve_area(value: str) -> str:
+    rows = _sql("SELECT uuid FROM TMArea WHERE uuid=? OR trim(title)=?",
+                (value, value.strip()))
+    if len(rows) != 1:
+        die(f'area "{value}": {"not found" if not rows else "ambiguous"}',
+            code="AREA_NOT_FOUND")
+    return rows[0][0]
+
+
+def _headings(project: str) -> Dict[str, str]:
+    """title -> uuid of open headings of a project, in screen order."""
+    rows = _sql('SELECT uuid, title FROM TMTask WHERE type=2 AND project=? AND trashed=0 '
+                'AND status=0 ORDER BY "index"', (project,))
+    out: Dict[str, str] = {}
+    for u, t in rows:
+        if t in out:
+            die(f'two headings named "{t}" in the project; rename one first',
+                code="AMBIGUOUS_HEADING")
+        out[t] = u
+    return out
+
+
+def _heading_items(heading_uuid: str) -> List[str]:
+    return [r[0] for r in _sql(
+        'SELECT uuid FROM TMTask WHERE heading=? AND type=0 AND trashed=0 AND status=0 '
+        'ORDER BY "index"', (heading_uuid,))]
+
+
+def _area_projects(area: str) -> List[str]:
+    return [r[0] for r in _sql(
+        'SELECT uuid FROM TMTask WHERE type=1 AND area=? AND trashed=0 AND status=0 '
+        'ORDER BY "index"', (area,))]
+
+
+def _titles(uuids: List[str]) -> Dict[str, str]:
+    if not uuids:
+        return {}
+    q = ",".join("?" * len(uuids))
+    return {u: t for u, t in _sql(f"SELECT uuid, title FROM TMTask WHERE uuid IN ({q})",
+                                  tuple(uuids))}
+
+
+def _wait_order(read, want: List[str], timeout_s: float = 15.0) -> List[str]:
+    deadline = time.monotonic() + timeout_s
+    got = read()
+    while got != want and time.monotonic() < deadline:
+        time.sleep(0.5)
+        got = read()
+    return got
+
+
+def _reorder_headings(args, plan: Dict[str, List[str]]) -> None:
+    project = _resolve_project(args.project)
+    heads = _headings(project)
+    for h in plan:
+        if h not in heads:
+            die(f'no heading "{h}" in the project (have: {", ".join(heads)})',
+                code="HEADING_NOT_FOUND")
+    seen: Dict[str, str] = {}
+    for h, items in plan.items():
+        for u in items:
+            if not is_uuid(u):
+                die(f'"{u}" under "{h}" is not a Things UUID', code="INVALID_UUID")
+            if u in seen:
+                die(f"{u} is listed twice", code="DUPLICATE")
+            seen[u] = h
+    known = _sql("SELECT t.uuid, h.project FROM TMTask t LEFT JOIN TMTask h ON h.uuid=t.heading "
+                 "WHERE t.type=0 AND t.trashed=0 AND t.uuid IN (%s)" % ",".join("?" * len(seen)),
+                 tuple(seen)) if seen else []
+    found = {u for u, _ in known}
+    missing = [u for u in seen if u not in found]
+    if missing:
+        die(f"not open to-dos: {', '.join(missing)}", code="NOT_FOUND")
+    current = {h: _heading_items(heads[h]) for h in plan}
+    # Every open item of a listed heading must be placed somewhere: an unlisted one
+    # would silently end up above the reordered block.
+    for h, items in current.items():
+        leftover = [u for u in items if u not in seen]
+        if leftover:
+            t = _titles(leftover)
+            die(f'heading "{h}" also holds items you did not list: '
+                + "; ".join(f"{u} {t.get(u, '')}" for u in leftover)
+                + " — list them (under this or another heading)", code="UNLISTED_ITEMS")
+    moves = []
+    for h, want in plan.items():
+        have = current[h]
+        k = 0  # items already at the top in the right order stay put
+        while k < len(want) and k < len(have) and want[k] == have[k]:
+            k += 1
+        for u in want[k:]:
+            moves.append((u, h))
+    if args.dry_run:
+        t = _titles([u for u, _ in moves])
+        print_json({"status": "dry-run", "moves": [
+            {"uuid": u, "title": t.get(u), "heading": h} for u, h in moves]}, args.pretty)
+        return
+    _require_lib()
+    where = {u: next((h for h, items in current.items() if u in items), None) for u in seen}
+    for u, h in moves:
+        if where.get(u) == h or _sql("SELECT 1 FROM TMTask WHERE uuid=? AND heading=?",
+                                      (u, heads[h])):
+            # already under H: bounce to the project top, else the move is a no-op
+            execute_url(construct_url("update", {"id": u, "list-id": project}))
+            time.sleep(args.delay)
+        execute_url(construct_url("update", {"id": u, "heading": h}))
+        time.sleep(args.delay)
+    result, ok = {}, True
+    for h, want in plan.items():
+        got = _wait_order(lambda: _heading_items(heads[h]), want)
+        result[h] = got
+        ok = ok and got == want
+    out = {"status": "ok" if ok else "mismatch", "moved": len(moves)}
+    if not ok:
+        t = _titles([u for v in result.values() for u in v])
+        out["order"] = {h: [f"{u} {t.get(u, '')}" for u in v] for h, v in result.items()}
+    print_json(out, args.pretty)
+    if not ok:
+        sys.exit(1)
+
+
+def _reorder_area(args, want: List[str]) -> None:
+    area = _resolve_area(args.area)
+    have = _area_projects(area)
+    if len(set(want)) != len(want):
+        die("a project is listed twice", code="DUPLICATE")
+    extra = [u for u in want if u not in have]
+    if extra:
+        die(f"not open projects of this area: {', '.join(extra)}", code="NOT_FOUND")
+    leftover = [u for u in have if u not in want]
+    if leftover:
+        t = _titles(leftover)
+        die("the area also holds projects you did not list: "
+            + "; ".join(f"{u} {t.get(u, '')}" for u in leftover), code="UNLISTED_ITEMS")
+    # Projects land at the TOP when moved into an area, so move in reverse;
+    # a tail already in place stays put.
+    k = 0
+    while k < len(want) and want[-1 - k] == have[-1 - k]:
+        k += 1
+    todo = list(reversed(want[:len(want) - k]))
+    if args.via_area:
+        via = _resolve_area(args.via_area)
+    else:
+        others = [r[0] for r in _sql('SELECT uuid FROM TMArea WHERE uuid<>? ORDER BY "index"', (area,))]
+        if not others:
+            die("need another area to bounce through (--via-area)", code="NO_VIA_AREA")
+        via = others[0]
+    if via == area:
+        die("--via-area must differ from --area", code="BAD_VIA_AREA")
+    if args.dry_run:
+        t = _titles(todo)
+        print_json({"status": "dry-run", "via_area": via,
+                    "moves_in_this_order": [f"{u} {t.get(u, '')}" for u in todo]}, args.pretty)
+        return
+    _require_lib()
+    for u in todo:
+        execute_url(construct_url("update-project", {"id": u, "area-id": via}))
+        time.sleep(args.delay)
+        execute_url(construct_url("update-project", {"id": u, "area-id": area}))
+        time.sleep(args.delay)
+    got = _wait_order(lambda: _area_projects(area), want)
+    out = {"status": "ok" if got == want else "mismatch", "moved": len(todo)}
+    if got != want:
+        t = _titles(got)
+        out["order"] = [f"{u} {t.get(u, '')}" for u in got]
+    print_json(out, args.pretty)
+    if got != want:
+        sys.exit(1)
+
+
+def cmd_reorder(args):
+    if bool(args.project) == bool(args.area):
+        die("give exactly one of --project (to-dos under headings) or --area (projects)",
+            code="BAD_ARGS")
+    raw = sys.stdin.read() if args.stdin else None
+    if args.area:
+        if raw is not None:
+            data = json.loads(raw)
+            want = data if isinstance(data, list) else data.get("projects", [])
+        else:
+            want = args.uuid
+        if not want:
+            die("list the projects in the wanted order", code="BAD_ARGS")
+        for u in want:
+            if not is_uuid(u):
+                die(f'"{u}" is not a Things UUID', code="INVALID_UUID")
+        _reorder_area(args, want)
+        return
+    if raw is not None:
+        try:
+            plan = json.loads(raw, object_pairs_hook=dict)
+        except json.JSONDecodeError as e:
+            die(f"stdin is not JSON: {e}", code="BAD_JSON")
+        if not isinstance(plan, dict):
+            die('stdin must be {"<heading title>": [uuid, ...], ...}', code="BAD_JSON")
+    else:
+        if not args.heading or not args.uuid:
+            die("give --heading H and the uuids in order, or --stdin with a JSON plan",
+                code="BAD_ARGS")
+        plan = {args.heading: args.uuid}
+    _reorder_headings(args, plan)
+
 def cmd_show(args):
     params: Dict[str, Any] = {"id": args.id}
     if args.query:
@@ -731,6 +976,9 @@ Examples:
   things tag-add UUID urgent important
   things tag-remove UUID someday
   things cancel UUID
+  things reorder --project P --heading "Today" UUID3 UUID1 UUID2
+  echo '{"Heading A":["U1","U2"],"Heading B":["U3"]}' | things reorder --project P --stdin
+  things reorder --area "Health" P1 P2 P3 --dry-run
   things show today
   things doctor --pretty
 """,
@@ -853,6 +1101,19 @@ Examples:
     sp.add_argument("uuid", help="Todo UUID")
     sp.add_argument("tags", nargs="+", help="Tag(s) to remove")
     sp.set_defaults(func=cmd_tag_remove)
+
+    sp = sub("reorder", help="Put to-dos under headings, or projects in an area, in a given order")
+    sp.add_argument("uuid", nargs="*", help="UUIDs in the wanted order (with --heading or --area)")
+    sp.add_argument("--project", help="Project (name OR UUID) whose headings to reorder")
+    sp.add_argument("--heading", help="One heading (exact title); its items = the uuids given")
+    sp.add_argument("--area", help="Area (name OR UUID) whose projects to reorder")
+    sp.add_argument("--via-area", help="Area to bounce projects through (default: first other area)")
+    sp.add_argument("--stdin", action="store_true",
+                    help='Read the plan from stdin: {"Heading": [uuid, ...], ...} '
+                         '(with --project) or [uuid, ...] (with --area)')
+    sp.add_argument("--dry-run", action="store_true", help="Print the moves, change nothing")
+    sp.add_argument("--delay", type=float, default=0.7, help="Seconds between writes (default 0.7)")
+    sp.set_defaults(func=cmd_reorder)
 
     sp = sub("show", help="Open something in the Things app UI")
     sp.add_argument(
